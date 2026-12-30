@@ -67,7 +67,6 @@ def _strip_html(html: str) -> str:
 # Markers that appear AFTER the JD content on job board pages.
 # When found in the stripped text, everything from the marker onward is discarded.
 _BOILERPLATE_MARKERS = [
-    "Report this job",
     "Similar jobs",
     "People also viewed",
     "People who viewed",
@@ -133,6 +132,109 @@ def _extract_jd_from_html(html: str) -> str:
         full_text = full_text[:earliest].rstrip()
 
     return full_text
+
+
+def is_linkedin_url(url: str) -> bool:
+    """Check if a URL is a LinkedIn job posting."""
+    return "linkedin.com/jobs/view" in url or "linkedin.com/jobs/collections" in url
+
+
+def extract_linkedin_metadata(html: str) -> dict:
+    """Extract structured metadata from a LinkedIn job posting HTML.
+
+    LinkedIn puts seniority level, employment type, job function, and
+    industries in specific HTML elements below the JD content. This function
+    parses those fields from the HTML so we don't rely solely on LLM extraction.
+
+    Returns a dict with optional keys: seniority_level, commitment, role_type,
+    workplace_type, location, title, company.
+    """
+    result: dict = {}
+    if not html:
+        return result
+
+    # LinkedIn uses <span> or <h3> elements with criteria text classes.
+    # Try the newer LinkedIn layout first, then fall back to older patterns.
+    criteria_patterns = [
+        # Newer: <h3>Seniority level</h3> <span>Mid-Senior level</span>
+        r'<h3[^>]*>\s*Seniority level\s*</h3>\s*<span[^>]*>\s*(.+?)\s*</span>',
+        r'<h3[^>]*>\s*Employment type\s*</h3>\s*<span[^>]*>\s*(.+?)\s*</span>',
+        r'<h3[^>]*>\s*Job function\s*</h3>\s*<span[^>]*>\s*(.+?)\s*</span>',
+        r'<h3[^>]*>\s*Industries\s*</h3>\s*<span[^>]*>\s*(.+?)\s*</span>',
+        # Older: <span class="...criteria-text...seniority">Mid-Senior level</span>
+        r'<span[^>]*class="[^"]*criteria[^>]*seniority[^>]*"[^>]*>\s*(.+?)\s*</span>',
+        r'<span[^>]*class="[^"]*criteria[^>]*employment[^>]*"[^>]*>\s*(.+?)\s*</span>',
+        r'<span[^>]*class="[^"]*criteria[^>]*job-function[^>]*"[^>]*>\s*(.+?)\s*</span>',
+        r'<span[^>]*class="[^"]*criteria[^>]*industries[^>]*"[^>]*>\s*(.+?)\s*</span>',
+    ]
+
+    # Map pattern index to field name
+    field_map = ['seniority_level', 'commitment', 'role_type', None,
+                 'seniority_level', 'commitment', 'role_type', None]
+
+    for i, pattern in enumerate(criteria_patterns):
+        field = field_map[i]
+        if not field or field in result:
+            continue
+        match = re.search(pattern, html, re.IGNORECASE)
+        if match:
+            val = _strip_html(match.group(1)).strip()
+            if val:
+                result[field] = val
+
+    # Also try extracting from the stripped text as a fallback.
+    # LinkedIn pages have a predictable text structure:
+    #   Seniority level
+    #   Mid-Senior level
+    #   -
+    #   Employment type
+    #   Full-time
+    text = _strip_html(html)
+    text_fields = _parse_linkedin_text_metadata(text)
+    for key, val in text_fields.items():
+        if key not in result and val:
+            result[key] = val
+
+    return result
+
+
+def _parse_linkedin_text_metadata(text: str) -> dict:
+    """Parse LinkedIn structured fields from stripped page text.
+
+    Looks for patterns like:
+        Seniority level\nMid-Senior level
+        Employment type\nFull-time
+        Job function\nEngineering and Information Technology
+    """
+    result: dict = {}
+    if not text:
+        return result
+
+    field_patterns = [
+        ('seniority_level', r'Seniority level\s*\n\s*(.+?)\s*\n'),
+        ('commitment', r'Employment type\s*\n\s*(.+?)\s*\n'),
+        ('role_type', r'Job function\s*\n\s*(.+?)\s*\n'),
+    ]
+
+    for field, pattern in field_patterns:
+        match = re.search(pattern, text)
+        if match:
+            val = match.group(1).strip().rstrip('-').strip()
+            if val and val != '-':
+                result[field] = val
+
+    # Also try to extract workplace type from the page text
+    # LinkedIn often shows "Hybrid Work Opportunities" or similar in benefits
+    if 'workplace_type' not in result:
+        lower_text = text.lower()
+        if 'hybrid work' in lower_text or 'hybrid opportunity' in lower_text:
+            result['workplace_type'] = 'Hybrid'
+        elif 'remote work' in lower_text or 'work from anywhere' in lower_text or 'fully remote' in lower_text:
+            result['workplace_type'] = 'Remote'
+        elif 'on-site' in lower_text or 'onsite' in lower_text or 'in-office' in lower_text:
+            result['workplace_type'] = 'On-Site'
+
+    return result
 
 
 def _fetch_url(url: str, user_agent: str, timeout: int = 15) -> str:
@@ -273,9 +375,13 @@ def fetch_jd(
         html = _fetch_url(apply_url, user_agent)
         jd_text = _extract_jd_from_html(html)
         if jd_text and len(jd_text) >= 100:
+            metadata = None
+            if is_linkedin_url(apply_url):
+                metadata = extract_linkedin_metadata(html)
             return JDFetchResult(
                 job_id=job_id, jd_text=jd_text, status="fetched",
                 source_used=f"apply_url ({ats_source or 'unknown'})",
+                metadata=metadata,
             )
     except Exception:
         pass  # Fall through to hiring.cafe detail

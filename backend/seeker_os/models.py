@@ -130,6 +130,7 @@ class JDFetchResult(BaseModel):
     status: str                  # fetched, failed, skipped
     source_used: str = ""
     error: str | None = None
+    metadata: dict | None = None
 
 
 class CrossRefResult(BaseModel):

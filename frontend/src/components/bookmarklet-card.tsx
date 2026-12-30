@@ -19,6 +19,8 @@ export function BookmarkletCard() {
     // Bookmarklet that extracts job metadata from the page DOM before navigating
     const js = `javascript:void(function(){` +
       `var t='',c='',l='';` +
+      `var sites=['LinkedIn','Indeed','Glassdoor','ZipRecruiter','Monster','SimplyHired','Lever','Greenhouse','Ashby','Wellfound','AngelList','Handshake','Built In','Hired','Dice'];` +
+      `function isSite(s){s=s.toLowerCase();for(var i=0;i<sites.length;i++){if(s===sites[i].toLowerCase())return true}return false}` +
       // Try JSON-LD JobPosting schema
       `var ss=document.querySelectorAll('script[type="application/ld+json"]');` +
       `for(var i=0;i<ss.length;i++){try{` +
@@ -34,8 +36,13 @@ export function BookmarkletCard() {
           `}` +
         `}` +
       `}catch(e){}}` +
+      // Try DOM selectors for location (LinkedIn, generic)
+      `if(!l){` +
+        `var locSels=['.job-details-jobs-unified-top-card__primary-description span','span.topcard__flavor--location','span[class*="topcard__flavor"]','[data-testid="job-location"]','span.job-location','div.location'];` +
+        `for(var si=0;si<locSels.length;si++){var el=document.querySelector(locSels[si]);if(el&&el.textContent.trim()){l=el.textContent.trim();break}}` +
+      `}` +
       // Fallback: parse document.title ("Title - Company - Location | Site")
-      `if(!t){var p=document.title.split(/\\s*[|\\-\\u2013\\u2014]\\s*/).map(function(s){return s.trim()}).filter(Boolean);if(p.length>=2){t=p[0];c=p[1];if(p.length>=3)l=p[2];}}` +
+      `if(!t){var p=document.title.split(/\\s*[|\\-\\u2013\\u2014]\\s*/).map(function(s){return s.trim()}).filter(Boolean);if(p.length>=2){t=p[0];c=p[1];for(var pi=2;pi<p.length;pi++){if(!isSite(p[pi])){l=p[pi];break}}}}` +
       // Build URL and navigate
       `var u='${target}?url='+encodeURIComponent(window.location.href);` +
       `if(t)u+='&title='+encodeURIComponent(t);` +

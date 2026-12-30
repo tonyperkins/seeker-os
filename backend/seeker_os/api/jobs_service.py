@@ -146,7 +146,7 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
     from seeker_os.dedup.layers import check_content_duplicate, register_content_hash, url_hash
     from seeker_os.dedup.normalize import normalize_company, normalize_title
     from seeker_os.discovery.ats_fetch import _strip_html as _strip_html_safe
-    from seeker_os.discovery.ats_fetch import fetch_greenhouse_job, fetch_jd, parse_greenhouse_url
+    from seeker_os.discovery.ats_fetch import fetch_greenhouse_job, fetch_jd, is_linkedin_url, parse_greenhouse_url
     from seeker_os.filtering.hard_filters import apply_filters
     from seeker_os.models import JobCard
     from seeker_os.scoring.engine import score_job
@@ -172,6 +172,9 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
         ats_source = None
         ats_board_token = None
         ats_job_id = None
+        li_seniority = None
+        li_commitment = None
+        li_role_type = None
 
         if body.jd_text and body.jd_text.strip():
             jd_text = body.jd_text.strip()
@@ -236,6 +239,9 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
                     gh_data = None
 
             if not gh_data:
+                if not ats_source and is_linkedin_url(effective_url):
+                    ats_source = "linkedin"
+
                 jd_result = fetch_jd(
                     job_id=0,
                     ats_source=ats_source,
@@ -252,6 +258,18 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
                     )
                 jd_text = jd_result.jd_text
 
+                # Use LinkedIn structured metadata if available
+                if jd_result.metadata:
+                    li_meta = jd_result.metadata
+                    if not gh_workplace_type and li_meta.get("workplace_type"):
+                        gh_workplace_type = li_meta["workplace_type"]
+                    if not gh_title and li_meta.get("title"):
+                        gh_title = li_meta["title"]
+                    if not gh_location and li_meta.get("location"):
+                        gh_location = li_meta["location"]
+                    li_seniority = li_meta.get("seniority_level")
+                    li_commitment = li_meta.get("commitment")
+                    li_role_type = li_meta.get("role_type")
         content_dedup = check_content_duplicate(0, jd_text, db)
         likely_dup_id = None
         if content_dedup.is_duplicate:
@@ -299,11 +317,11 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
                 if extracted.comp_max is not None:
                     gh_comp_source = "parsed"
             if not body.seniority_level:
-                body_seniority_extracted = extracted.seniority_level
+                body_seniority_extracted = extracted.seniority_level or li_seniority
             else:
                 body_seniority_extracted = None
-            gh_role_type = extracted.role_type
-            gh_commitment = extracted.commitment
+            gh_role_type = extracted.role_type or li_role_type
+            gh_commitment = extracted.commitment or li_commitment
             gh_countries = extracted.countries or []
             gh_company = extracted.company
             gh_title = gh_title or extracted.title
@@ -311,9 +329,9 @@ def create_job_service(body: JobCreate) -> JobCreateResponse:
             if extracted.jd_text and len(extracted.jd_text) >= 200 and not (body.jd_text and body.jd_text.strip()):
                 jd_text = extracted.jd_text
         else:
-            body_seniority_extracted = None
-            gh_role_type = None
-            gh_commitment = None
+            body_seniority_extracted = li_seniority
+            gh_role_type = li_role_type
+            gh_commitment = li_commitment
             gh_countries = []
             gh_company = None
 
